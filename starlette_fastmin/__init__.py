@@ -57,10 +57,11 @@ class HtmlMinMiddleware:
         self.max_size = max_size
 
     def minifiable(self, scope: Scope, start: Message) -> bool:
-        headers = {k.lower(): v for k, v in start.get('headers', ())}
+        headers = {k.lower(): v for k, v in start['headers']}
         try:
-            length = int(headers.get(b'content-length', 0))
-        except ValueError:
+            # no Content-Length means a stream, which is not held back
+            length = int(headers[b'content-length'])
+        except (KeyError, ValueError):
             return False
         # an encoded body is not HTML until decoded; a 206 body is a byte
         # range of the original
@@ -73,9 +74,13 @@ class HtmlMinMiddleware:
 
     async def minify(self, scope: Scope, body: bytes) -> bytes:
         try:
-            if len(body) >= OFFLOAD_SIZE:
-                # shortcut: asyncio only; under trio this fails and the page
-                # is served unminified. Use anyio if trio users ask.
+            asyncio.get_running_loop()
+        except RuntimeError:  # not asyncio (trio): minify on the loop
+            offload = False
+        else:
+            offload = len(body) >= OFFLOAD_SIZE
+        try:
+            if offload:
                 return await asyncio.to_thread(
                     lambda: fastmin.minify_html(body, **self.options))
             return fastmin.minify_html(body, **self.options)
@@ -87,10 +92,11 @@ class HtmlMinMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive,
                        send: Send) -> None:
-        # HEAD has no body to minify, so its Content-Length stays the
-        # unminified one
-        if scope['type'] != 'http' or scope['method'] == 'HEAD':
+        if scope['type'] != 'http':
             await self.app(scope, receive, send)
+            return
+        if scope['method'] == 'HEAD':
+            await self.app(scope, receive, self.head_send(scope, send))
             return
         start: Message | None = None
         chunks: list[bytes] = []
@@ -113,11 +119,16 @@ class HtmlMinMiddleware:
                 await send(message)
                 return
             if message['type'] == 'http.response.start':
-                start = message
-                if not self.minifiable(scope, message):
+                # headers may be a one-shot iterable
+                start = {**message,
+                         'headers': list(message.get('headers', ()))}
+                if not self.minifiable(scope, start):
                     await flush()
                 return
-            if message['type'] != 'http.response.body' or start is None:
+            if start is None:  # http.response.debug comes before start
+                await send(message)
+                return
+            if message['type'] != 'http.response.body':
                 await flush()
                 await send(message)
                 return
@@ -131,13 +142,37 @@ class HtmlMinMiddleware:
             if message.get('more_body', False):
                 return
             html = await self.minify(scope, b''.join(chunks))
-            # ranges of the unminified body would not fit this one
-            headers = [(k, v) for k, v in start.get('headers', ())
-                       if k.lower() not in (b'content-length',
-                                            b'accept-ranges')]
-            headers.append((b'content-length', str(len(html)).encode()))
             passthrough = True
+            headers = minified_headers(start['headers'], len(html))
             await send({**start, 'headers': headers})
             await send({'type': 'http.response.body', 'body': html})
 
         await self.app(scope, receive, held)
+
+    def head_send(self, scope: Scope, send: Send) -> Send:
+        async def head(message: Message) -> None:
+            if message['type'] == 'http.response.start':
+                message = {**message,
+                           'headers': list(message.get('headers', ()))}
+                if self.minifiable(scope, message):
+                    # GET would be minified to a length HEAD cannot know
+                    message['headers'] = minified_headers(
+                        message['headers'], None)
+            await send(message)
+        return head
+
+
+def minified_headers(headers: list[tuple[bytes, bytes]],
+                     length: int | None) -> list[tuple[bytes, bytes]]:
+    """Headers for a minified body, with ``length`` if known."""
+    out = []
+    for name, value in headers:
+        # ranges and strong validators of the original bytes do not apply
+        if name.lower() in (b'content-length', b'accept-ranges'):
+            continue
+        if name.lower() == b'etag' and not value.startswith(b'W/'):
+            value = b'W/' + value
+        out.append((name, value))
+    if length is not None:
+        out.append((b'content-length', str(length).encode()))
+    return out

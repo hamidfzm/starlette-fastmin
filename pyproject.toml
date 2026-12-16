@@ -34,7 +34,7 @@ Homepage = "https://github.com/hamidfzm/starlette-fastmin"
 Issues = "https://github.com/hamidfzm/starlette-fastmin/issues"
 
 [dependency-groups]
-dev = ["pytest", "flake8", "mypy", "fastapi", "httpx"]
+dev = ["pytest", "flake8", "mypy", "fastapi", "httpx", "jinja2", "trio"]
 
 [tool.setuptools]
 packages = ["starlette_fastmin"]

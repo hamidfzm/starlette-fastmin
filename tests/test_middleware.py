@@ -12,6 +12,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Route
+from starlette.staticfiles import StaticFiles
 
 from starlette_fastmin import OFFLOAD_SIZE, HtmlMinMiddleware, htmlmin_exempt
 
@@ -73,6 +74,7 @@ def build(file: Path, *, gzip_outside: bool = True,
     async def sub_exempt(request: Request) -> HTMLResponse:
         return HTMLResponse(PAGE)
 
+    app.mount('/static', StaticFiles(directory=file.parent))
     app.mount('/m', Starlette(routes=[
         Route('/exempt', sub_exempt), Route('/page', sub)]))
     if http_middleware:
@@ -101,10 +103,11 @@ def client(page_file: Path) -> TestClient:
 
 
 def get(client: TestClient, path: str, **headers: str) -> Any:
+    headers = {k.replace('_', '-'): v for k, v in headers.items()}
     return client.get(path, headers={'accept-encoding': 'identity', **headers})
 
 
-@pytest.mark.parametrize('path', ['/', '/sync', '/stream', '/m/page'])
+@pytest.mark.parametrize('path', ['/', '/sync', '/m/page'])
 def test_minifies(client: TestClient, path: str) -> None:
     r = get(client, path)
     assert r.content == minified(PAGE)
@@ -121,19 +124,60 @@ def test_exempt(client: TestClient, path: str) -> None:
 
 
 def test_leaves_other_responses_alone(client: TestClient) -> None:
+    assert get(client, '/stream').text == PAGE
     assert get(client, '/json').json() == {'a': '<p>  x  </p>'}
     assert get(client, '/latin').content == PAGE.encode('latin-1')
     r = get(client, '/file', range='bytes=0-9')
     assert r.status_code == 206 and r.text == PAGE[:10]
-    r = client.head('/m/page', headers={'accept-encoding': 'identity'})
-    assert r.status_code == 200
-    assert r.headers['content-length'] == str(len(PAGE))
 
 
-def test_file_response_drops_ranges(client: TestClient) -> None:
+def test_file_response_drops_ranges_and_strong_etags(
+        client: TestClient) -> None:
     r = get(client, '/file')
     assert r.content == minified(PAGE)
     assert 'accept-ranges' not in r.headers
+    assert r.headers['etag'].startswith('W/"')
+
+
+def test_static_files_and_conditional_get(client: TestClient) -> None:
+    r = get(client, '/static/page.html')
+    assert r.content == minified(PAGE)
+    assert 'accept-ranges' not in r.headers
+    etag = r.headers['etag']
+    assert etag.startswith('W/"')
+    r = get(client, '/static/page.html', if_none_match=etag)
+    assert r.status_code == 304
+
+
+@pytest.mark.parametrize('path', ['/m/page', '/static/page.html'])
+def test_head_does_not_claim_the_unminified_length(
+        client: TestClient, path: str) -> None:
+    r = client.head(path, headers={'accept-encoding': 'identity'})
+    assert r.status_code == 200
+    assert 'content-length' not in r.headers
+    assert 'accept-ranges' not in r.headers
+
+
+def test_head_of_other_responses_unchanged(client: TestClient) -> None:
+    r = client.head('/m/exempt', headers={'accept-encoding': 'identity'})
+    assert r.headers['content-length'] == str(len(PAGE))
+
+
+def test_template_response(page_file: Path) -> None:
+    from starlette.templating import Jinja2Templates
+
+    page_file.write_text('{{ page }}')
+    templates = Jinja2Templates(directory=page_file.parent)
+
+    async def page(request: Request) -> Response:
+        return templates.TemplateResponse(request, page_file.name,
+                                          {'page': PAGE}, media_type=None)
+
+    app = Starlette(routes=[Route('/', page)])
+    app.add_middleware(HtmlMinMiddleware)
+    templates.env.autoescape = False
+    # TestClient sends http.response.debug before http.response.start
+    assert TestClient(app).get('/').content == minified(PAGE)
 
 
 def test_minified_before_gzip(client: TestClient) -> None:
@@ -156,7 +200,6 @@ def test_behind_an_http_middleware(page_file: Path) -> None:
 def test_over_max_size_streams_through(page_file: Path) -> None:
     client = TestClient(build(page_file, max_size=1000))
     assert get(client, '/').text == PAGE
-    assert get(client, '/stream').text == PAGE
 
 
 def test_options() -> None:
@@ -197,9 +240,11 @@ def test_plain_asgi_app_with_chunks_and_trailers() -> None:
     sent: list[dict[str, Any]] = []
 
     async def app(scope: Any, receive: Any, send: Any) -> None:
+        # headers as a one-shot iterable
+        headers = (h for h in [(b'content-type', b'text/html'),
+                               (b'content-length', b'12')])
         await send({'type': 'http.response.start', 'status': 200,
-                    'trailers': True,
-                    'headers': [(b'content-type', b'text/html')]})
+                    'trailers': True, 'headers': headers})
         await send({'type': 'http.response.body', 'body': b'<p>  a',
                     'more_body': True})
         await send({'type': 'http.response.body', 'body': b'  </p>'})
@@ -215,5 +260,31 @@ def test_plain_asgi_app_with_chunks_and_trailers() -> None:
         {'type': 'http', 'method': 'GET', 'path': '/'}, receive, send))
     assert [m['type'] for m in sent] == [
         'http.response.start', 'http.response.body', 'http.response.trailers']
-    assert sent[0]['headers'][-1] == (b'content-length', b'4')
+    assert sent[0]['headers'] == [(b'content-type', b'text/html'),
+                                  (b'content-length', b'4')]
     assert sent[1]['body'] == b'<p>a'
+
+
+def test_big_page_under_trio() -> None:
+    trio = pytest.importorskip('trio')
+    sent: list[Any] = []
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        body = BIG.encode()
+        await send({'type': 'http.response.start', 'status': 200,
+                    'headers': [(b'content-type', b'text/html'),
+                                (b'content-length', b'%d' % len(body))]})
+        await send({'type': 'http.response.body', 'body': body})
+
+    async def send(message: Any) -> None:
+        sent.append(message)
+
+    async def main() -> None:
+        await HtmlMinMiddleware(app)(
+            {'type': 'http', 'method': 'GET', 'path': '/'}, receive, send)
+
+    async def receive() -> Any:
+        return {'type': 'http.disconnect'}
+
+    trio.run(main)
+    assert sent[1]['body'] == minified(BIG)

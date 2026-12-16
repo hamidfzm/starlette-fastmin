@@ -41,13 +41,22 @@ from starlette_fastmin import htmlmin_exempt
 async def raw(): ...
 ```
 
-The decorator marks the function itself, so two routes sharing one function are both exempt. It works for routes inside mounted apps too.
+The decorator marks the function itself, so two routes sharing one function are both exempt. It is read from the matched endpoint that Starlette and FastAPI record, including inside mounted apps. In these cases the page is still minified: a `functools.partial` or a wrapper without `functools.wraps` around the function, the decorator on an `HTTPEndpoint` method (decorate the class instead), a middleware that copies the request scope, and frameworks other than Starlette and FastAPI.
 
 ## What is minified
 
-Responses with `Content-Type: text/html` in UTF-8, including streamed ones up to `max_size`. These are left alone: responses that already have a `Content-Encoding`, status 204, 206 and 304, `HEAD` requests (their `Content-Length` stays the unminified one), and exempt endpoints. `Content-Length` is rewritten, and `Accept-Ranges` is dropped from minified responses because ranges of the original file would not match. If fastmin raises, the page is served unminified and a warning is logged to `starlette_fastmin`.
+Responses with `Content-Type: text/html` in UTF-8 and a `Content-Length` up to `max_size`. These are left alone:
 
-Pages of 64 KiB or more are minified in a worker thread so they do not hold up the event loop. This needs asyncio; under trio such pages are served unminified.
+- responses without a `Content-Length`, such as `StreamingResponse`, so streams are never held back;
+- responses that already have a `Content-Encoding`;
+- status 204, 206 and 304;
+- exempt endpoints.
+
+On a minified response `Content-Length` is rewritten, `Accept-Ranges` is dropped, and a strong `ETag` becomes weak, because ranges and validators of the original bytes do not fit the minified ones. A `HEAD` response that a `GET` would minify loses its `Content-Length` and `Accept-Ranges`, since its minified length is unknown without the body.
+
+If fastmin raises, the page is served unminified and a warning is logged to `starlette_fastmin`. Pages of 64 KiB or more are minified in a worker thread so they do not hold up the event loop; under trio they are minified on the loop.
+
+`minify_css` rewrites inline `<style>` and `style` attributes, which breaks a Content-Security-Policy that allows styles by hash. Comments are removed unless `keep_comments` is set, including server-side include comments.
 
 For Flask see [Flask-HTMLmin](https://github.com/hamidfzm/Flask-HTMLmin), and for Django [django-fastmin](https://github.com/hamidfzm/django-fastmin).
 
