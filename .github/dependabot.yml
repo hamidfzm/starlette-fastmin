@@ -1,0 +1,16 @@
+version: 2
+
+updates:
+  # Every `uses:` is pinned to a commit SHA; Dependabot rewrites the SHA and
+  # the `# vX.Y.Z` comment together.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(ci)"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
