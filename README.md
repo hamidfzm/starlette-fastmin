@@ -1,29 +1,56 @@
-# repo-template
+# starlette-fastmin
 
-A starting point for a new repository: conventional-commit PR titles, squash-only merges, release notes grouped by label, and a protected main branch.
+Minify the HTML responses of FastAPI, Starlette and other ASGI apps with [fastmin](https://pypi.org/project/fastmin/), a Rust HTML minifier that keeps the page rendering the same in browsers. It is plain ASGI middleware with no framework dependency.
 
-## Use it
+```bash
+pip install starlette-fastmin
+```
 
-You need `gh` (signed in, with admin rights on the new repo) and `jq`.
+Add it before `GZipMiddleware`, so it sits inside it and pages are minified before they are compressed:
 
-1. Create a repository from this template (**Use this template** on GitHub, or `gh repo create <name> --public --template hamidfzm/repo-template`).
-2. Apply the settings a template cannot copy:
+```python
+from fastapi import FastAPI
+from starlette.middleware.gzip import GZipMiddleware
+from starlette_fastmin import HtmlMinMiddleware
 
-   ```
-   scripts/setup-repo.sh owner/name
-   ```
+app = FastAPI()
+app.add_middleware(HtmlMinMiddleware)
+app.add_middleware(GZipMiddleware)
+```
 
-   Rerun it after adding jobs to `ci.yml`, passing their names so the ruleset requires them: `scripts/setup-repo.sh owner/name "Tests" "Build"`. It is safe to rerun, and checks already required stay required.
-3. Add the project's own ecosystems to `.github/dependabot.yml` and replace this README. The template ships an MIT `LICENSE`; swap it if the project needs another.
+In the other order pages are served unminified, never broken.
 
-## What you get
+## Options
 
-| Piece | What it does |
-|---|---|
-| `ci.yml` | Fails a PR whose title is not a [Conventional Commit](https://www.conventionalcommits.org/) (the title becomes the squash commit) and lints workflows with actionlint. |
-| `pr-labeler.yml` | Labels each PR from its title type (`feat` is enhancement, `fix` is bug, `docs`, `ci`, `test`, `deps` and `security` scopes), plus `breaking` for a `!`. PRs from forks are labelled by hand. |
-| `release.yml` | Run it from the Actions tab with a version: tags `v<version>` on the default branch and publishes a release with notes grouped by `.github/release.yml`. |
-| `dependabot.yml` | Weekly updates for the SHA-pinned actions, majors skipped. |
-| `setup-repo.sh` | Squash-only merges titled by the PR, auto-merge and update-branch on, branches deleted after merge, wiki, projects and discussions off, the labels above, Dependabot alerts and updates, secret scanning with push protection, private vulnerability reporting, CodeQL for workflows, and a main ruleset requiring PRs, linear history and the CI checks. |
+```python
+app.add_middleware(HtmlMinMiddleware, max_size=4 << 20, options={'keep_comments': True})
+```
 
-On GitHub Free, rulesets, private vulnerability reporting, secret scanning and CodeQL need a public repository; the script warns and moves on when one is not available.
+| Argument | Default | |
+|---|---|---|
+| `options` | `{}` | Keyword options for `fastmin.minify_html`. `minify_css` is on unless set to `False`. An unknown option fails at startup. |
+| `max_size` | 2 MiB | Bodies are buffered to be minified. A larger one is streamed through unminified. |
+
+## Exempt an endpoint
+
+```python
+from starlette_fastmin import htmlmin_exempt
+
+@app.get('/raw', response_class=HTMLResponse)
+@htmlmin_exempt
+async def raw(): ...
+```
+
+The decorator marks the function itself, so two routes sharing one function are both exempt. It works for routes inside mounted apps too.
+
+## What is minified
+
+Responses with `Content-Type: text/html` in UTF-8, including streamed ones up to `max_size`. These are left alone: responses that already have a `Content-Encoding`, status 204, 206 and 304, `HEAD` requests (their `Content-Length` stays the unminified one), and exempt endpoints. `Content-Length` is rewritten, and `Accept-Ranges` is dropped from minified responses because ranges of the original file would not match. If fastmin raises, the page is served unminified and a warning is logged to `starlette_fastmin`.
+
+Pages of 64 KiB or more are minified in a worker thread so they do not hold up the event loop. This needs asyncio; under trio such pages are served unminified.
+
+For Flask see [Flask-HTMLmin](https://github.com/hamidfzm/Flask-HTMLmin), and for Django [django-fastmin](https://github.com/hamidfzm/django-fastmin).
+
+## License
+
+MIT
