@@ -1,0 +1,66 @@
+name: 🐛Bug Report
+description: Report a response minified wrongly, an error, or an install problem
+title: "🐛 "
+labels: ["bug"]
+assignees: ["hamidfzm"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to fill out this bug report 🤗
+        Make sure there aren't any open/closed issues for this topic 😃
+
+  - type: input
+    id: version
+    attributes:
+      label: starlette-fastmin and fastmin versions
+      description: Output of `pip show starlette-fastmin fastmin`
+      placeholder: "starlette-fastmin 0.1.0, fastmin 0.1.0"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Framework, Python and server
+      placeholder: "e.g. FastAPI 0.168 (Starlette 1.11) on CPython 3.14 under uvicorn"
+    validations:
+      required: true
+
+  - type: textarea
+    id: bug-description
+    attributes:
+      label: Description of the bug
+      description: Give us a brief description of what happened and what should have happened
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Code to reproduce
+      description: The app, the `add_middleware` call and the route that show the problem
+      render: python
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected response
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual response
+      description: The response you got, or the full traceback
+    validations:
+      required: true
+
+  - type: textarea
+    id: additional-information
+    attributes:
+      label: Additional Information
+      description: Anything else that helps, such as how the page breaks in a browser or other middleware that changes the response
