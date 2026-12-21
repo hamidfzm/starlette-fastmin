@@ -18,7 +18,7 @@ python -m venv .venv
 
 ```bash
 .venv/bin/pytest -q tests                                # Tests
-.venv/bin/flake8 . --count --show-source --statistics    # Lint
+.venv/bin/flake8 . --extend-exclude .venv --count --show-source --statistics    # Lint
 .venv/bin/mypy --strict starlette_fastmin tests          # Type check
 ```
 
@@ -28,7 +28,7 @@ The minifying itself is done by [fastmin](https://github.com/hamidfzm/fastmin); 
 
 ## Conventions
 
-- **Commits and PR titles**: [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `test:`, `ci:`, `chore:`). PRs are squash merged, so the PR title becomes the commit on `main`; CI checks the title and labels the PR for the release notes. Mark a breaking change with `!` (e.g. `feat!:`); the labeler adds the `breaking` label for it.
+- **Commits and PR titles**: [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `test:`, `ci:`, `chore:`). PRs are squash merged, so the PR title becomes the commit on `main`; CI checks the title and labels the PR for the release notes (PRs from forks are labelled by hand). Mark a breaking change with `!` (e.g. `feat!:`); the labeler adds the `breaking` label for it.
 - **No new dependencies**: the package depends only on fastmin. It is plain ASGI middleware, so it must not import Starlette or FastAPI.
 - **Tests**: a change in behaviour needs a test in `tests/test_middleware.py`.
 - **Types**: the package ships `py.typed` and is checked with `mypy --strict`; keep it passing.
