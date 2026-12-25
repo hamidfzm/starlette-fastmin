@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "starlette-fastmin"
-version = "0.1.0"
+version = "0.1.1"
 description = "Minify the HTML responses of FastAPI, Starlette and other ASGI apps with fastmin"
 readme = "README.md"
 license = "MIT"

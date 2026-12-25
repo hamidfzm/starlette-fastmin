@@ -1,6 +1,8 @@
 import asyncio
 import logging
 from pathlib import Path
+import threading
+from time import perf_counter
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
@@ -14,7 +16,9 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 
-from starlette_fastmin import OFFLOAD_SIZE, HtmlMinMiddleware, htmlmin_exempt
+import starlette_fastmin
+from starlette_fastmin import (OFFLOAD_SIZE, HtmlMinMiddleware,
+                               htmlmin_exempt, is_utf8)
 
 PAGE = ('<html><head><title> t </title></head><body>\n'
         '  <p>  hi   there  </p>\n' + '<div>  x  </div>\n' * 200 +
@@ -240,8 +244,8 @@ def test_plain_asgi_app_with_chunks_and_trailers() -> None:
     sent: list[dict[str, Any]] = []
 
     async def app(scope: Any, receive: Any, send: Any) -> None:
-        # headers as a one-shot iterable
-        headers = (h for h in [(b'content-type', b'text/html'),
+        # headers as a one-shot iterable, with a name in mixed case
+        headers = (h for h in [(b'Content-Type', b'text/html'),
                                (b'content-length', b'12')])
         await send({'type': 'http.response.start', 'status': 200,
                     'trailers': True, 'headers': headers})
@@ -260,7 +264,8 @@ def test_plain_asgi_app_with_chunks_and_trailers() -> None:
         {'type': 'http', 'method': 'GET', 'path': '/'}, receive, send))
     assert [m['type'] for m in sent] == [
         'http.response.start', 'http.response.body', 'http.response.trailers']
-    assert sent[0]['headers'] == [(b'content-type', b'text/html'),
+    assert sent[0]['headers'] == [(b'Content-Type',
+                                   b'text/html; charset=utf-8'),
                                   (b'content-length', b'4')]
     assert sent[1]['body'] == b'<p>a'
 
@@ -288,3 +293,131 @@ def test_big_page_under_trio() -> None:
 
     trio.run(main)
     assert sent[1]['body'] == minified(BIG)
+
+
+ENTITY = '<p>  &copy; caf\xe9  </p>'
+
+
+def serve(body: bytes, content_type: str, method: str = 'GET') -> Any:
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        await Response(body, headers={
+            'content-type': content_type, 'etag': '"v1"',
+            'accept-ranges': 'bytes'})(scope, receive, send)
+
+    return TestClient(HtmlMinMiddleware(app)).request(method, '/')
+
+
+@pytest.mark.parametrize('content_type', [
+    'text/html; charset=utf-8',
+    'text/html;charset=UTF-8',
+    'text/html; charset="utf-8"',
+    'text/html; charset=utf8',
+    'Text/HTML; charset=utf-8; profile=x',
+])
+def test_declared_utf8_keeps_its_header(content_type: str) -> None:
+    r = serve(ENTITY.encode(), content_type)
+    assert r.content == '<p>\xa9 caf\xe9'.encode()
+    assert r.headers['content-type'] == content_type
+
+
+@pytest.mark.parametrize('content_type, expected', [
+    ('text/html', 'text/html; charset=utf-8'),
+    ('text/html;', 'text/html; charset=utf-8;'),
+    ('Text/HTML; profile=x', 'Text/HTML; charset=utf-8; profile=x'),
+])
+def test_undeclared_page_is_minified_as_utf8(
+        content_type: str, expected: str) -> None:
+    # fastmin writes entities as UTF-8, which browsers must be told
+    r = serve(ENTITY.encode(), content_type)
+    assert r.content == '<p>\xa9 caf\xe9'.encode()
+    assert r.headers['content-type'] == expected
+
+
+def assert_untouched(r: Any, body: bytes, content_type: str) -> None:
+    assert r.content == body
+    assert dict(r.headers) == {
+        'content-type': content_type, 'content-length': str(len(body)),
+        'etag': '"v1"', 'accept-ranges': 'bytes'}
+
+
+@pytest.mark.parametrize('content_type', [
+    'text/html; charset=iso-8859-1', 'text/html; charset = iso-8859-1'])
+def test_page_in_another_charset_untouched(content_type: str) -> None:
+    body = ENTITY.encode('latin-1')
+    assert_untouched(serve(body, content_type), body, content_type)
+
+
+@pytest.mark.parametrize('body', [
+    ENTITY.encode('latin-1'),
+    '<meta charset="iso-2022-jp"><p>  \u65e5\u672c  '.encode('iso-2022-jp'),
+    b'<title>' + b'x' * OFFLOAD_SIZE + b'</title><meta http-equiv='
+    b'"Content-Type" content="text/html; charset=Shift_JIS"><p>  &copy;  </p>',
+    b'<META CHARSET=windows-1252><p>  &copy;  </p>',
+    '<p>  \u65e5\u672c  '.encode('iso-2022-jp'),
+], ids=['not-utf8', 'meta-charset', 'late-meta-http-equiv', 'upper-case-meta',
+        'escape-coded'])
+def test_undeclared_page_not_in_utf8_untouched(
+        body: bytes, caplog: pytest.LogCaptureFixture) -> None:
+    # labelling it UTF-8 would override the charset the page is in
+    assert_untouched(serve(body, 'text/html'), body, 'text/html')
+    assert not [r for r in caplog.records if r.name == 'starlette_fastmin']
+
+
+def test_declared_page_is_minified_whatever_its_body_says() -> None:
+    # the header already overrides a <meta> tag
+    r = serve(b'<meta charset="gbk"><p>  \x1b  </p>',
+              'text/html; charset=utf-8')
+    assert r.content.endswith(b'<p>\x1b')
+
+
+def test_big_undeclared_page_is_handled_off_the_event_loop(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    threads: list[int] = []
+
+    def spy(func: Any) -> Any:
+        def run(*args: Any, **kwargs: Any) -> Any:
+            threads.append(threading.get_ident())
+            return func(*args, **kwargs)
+        return run
+
+    async def app(scope: Any, receive: Any, send: Any) -> None:
+        threads[:] = [threading.get_ident()]
+        await Response(BIG, headers={'content-type': 'text/html'})(
+            scope, receive, send)
+
+    monkeypatch.setattr(starlette_fastmin, 'is_utf8', spy(is_utf8))
+    monkeypatch.setattr(fastmin, 'minify_html', spy(fastmin.minify_html))
+    assert TestClient(HtmlMinMiddleware(app)).get('/').status_code == 200
+    loop, check, minify = threads
+    assert loop not in (check, minify)
+
+
+def test_undeclared_page_with_utf8_meta_is_minified() -> None:
+    r = serve(b'<meta charset="UTF-8"><p>  a  </p>', 'text/html')
+    assert r.content.endswith(b'<p>a')
+    assert r.headers['content-type'] == 'text/html; charset=utf-8'
+
+
+def test_undeclared_page_that_fails_is_untouched(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(html: bytes, **kwargs: Any) -> bytes:
+        if html:  # the options check at startup passes an empty page
+            raise RuntimeError('boom')
+        return html
+
+    monkeypatch.setattr(fastmin, 'minify_html', fail)
+    assert_untouched(serve(b'<p>  a', 'text/html'), b'<p>  a', 'text/html')
+
+
+def test_head_does_not_guess_the_charset() -> None:
+    # only the body, which HEAD lacks, tells whether GET adds one
+    r = serve(b'', 'text/html', 'HEAD')
+    assert dict(r.headers) == {'content-type': 'text/html', 'etag': 'W/"v1"'}
+
+
+def test_charset_search_is_linear() -> None:
+    # a run of spaces after charset= once took seconds for 31 KB
+    body = b'<meta charset=' + b' ' * 32000 + b'<p>'
+    start = perf_counter()
+    serve(body, 'text/html')
+    assert perf_counter() - start < 1
