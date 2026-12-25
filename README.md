@@ -60,6 +60,8 @@ If fastmin raises, the page is served unminified and a warning is logged to `sta
 
 For Flask see [Flask-HTMLmin](https://github.com/hamidfzm/Flask-HTMLmin), and for Django [django-fastmin](https://github.com/hamidfzm/django-fastmin).
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) to set up, test and send a change.
+
 ## License
 
 MIT
