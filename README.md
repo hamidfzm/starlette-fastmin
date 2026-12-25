@@ -45,14 +45,14 @@ The decorator marks the function itself, so two routes sharing one function are 
 
 ## What is minified
 
-Responses with `Content-Type: text/html` in UTF-8 and a `Content-Length` up to `max_size`. One sent without a charset gets `charset=utf-8` added to its `Content-Type`, unless its body is not UTF-8 or a `<meta>` tag names another charset, in which case it is left alone. These are left alone too:
+Responses with `Content-Type: text/html` in UTF-8 and a `Content-Length` up to `max_size`. One sent without a charset gets `charset=utf-8` added to its `Content-Type`, unless its body is not UTF-8, contains an escape character (as ISO-2022-JP does), or has a `<meta>` tag that names another charset, in which case it is left alone. These are left alone too:
 
 - responses without a `Content-Length`, such as `StreamingResponse`, so streams are never held back;
 - responses that already have a `Content-Encoding`;
 - status 204, 206 and 304;
 - exempt endpoints.
 
-On a minified response `Content-Length` is rewritten, `Accept-Ranges` is dropped, and a strong `ETag` becomes weak, because ranges and validators of the original bytes do not fit the minified ones. A `HEAD` response that a `GET` may minify loses its `Content-Length` and `Accept-Ranges`, since its minified length is unknown without the body. Its `Content-Type` is kept as sent, so if that has no charset, `HEAD` does not show the one `GET` may add.
+On a minified response `Content-Length` is rewritten, `Accept-Ranges` is dropped, and a strong `ETag` becomes weak, because ranges and validators of the original bytes do not fit the minified ones. A `HEAD` response that a `GET` may minify loses its `Content-Length` and `Accept-Ranges` and gets a weak `ETag`, since what `GET` sends is unknown without the body. Its `Content-Type` is kept as sent, so if that has no charset, `HEAD` does not show the one `GET` may add.
 
 If fastmin raises, the page is served unminified and a warning is logged to `starlette_fastmin`. Pages of 64 KiB or more are minified in a worker thread so they do not hold up the event loop; under trio they are minified on the loop.
 
